@@ -9,3 +9,4 @@ __pycache__/
 .vscode/
 logs/
 *.log
+.pytest_cache/
