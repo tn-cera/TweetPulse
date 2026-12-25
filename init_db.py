@@ -15,26 +15,39 @@ def initialize_database():
 
     logger.info("Database initialization started")
 
+    sql_directory = (
+        Path(__file__).resolve().parent / "sql"
+    )
+
+    sql_files = [
+        "01_create_schema.sql",
+        "03_pipeline_metadata.sql",
+        "04_create_indexes.sql"
+    ]
+
     try:
-
-        sql_path = (
-            Path(__file__).resolve().parent
-            / "sql"
-            / "01_create_schema.sql"
-        )
-
-        sql_query = sql_path.read_text(
-            encoding="utf-8"
-        )
 
         with get_connection() as conn:
 
             with conn.cursor() as cursor:
 
-                cursor.execute(sql_query)
+                for file_name in sql_files:
+
+                    sql_path = sql_directory / file_name
+
+                    sql_query = sql_path.read_text(
+                        encoding="utf-8"
+                    )
+
+                    cursor.execute(sql_query)
+
+                    logger.info(
+                        "Executed SQL file: %s",
+                        file_name
+                    )
 
         logger.info(
-            "Database schema and table created successfully"
+            "Database initialization completed"
         )
 
     except Exception:
