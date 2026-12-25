@@ -2,10 +2,16 @@ import logging
 import time
 
 from src.logger import setup_logging
+
 from src.extract import extract_data
 from src.transform import transform_data
 from src.load import load_data
-from src.validate import validate_input, validate_output
+from src.load_db import load_to_postgres
+
+from src.validate import (
+    validate_input,
+    validate_output
+)
 
 
 logger = logging.getLogger(__name__)
@@ -17,9 +23,13 @@ def main():
 
     start_time = time.perf_counter()
 
-    raw_file_path = "data/raw/tweetpulse_raw.csv"
+    raw_file_path = (
+        "data/raw/tweetpulse_raw.csv"
+    )
 
-    processed_file_path = "data/processed/tweetpulse_cleaned.csv"
+    processed_file_path = (
+        "data/processed/tweetpulse_cleaned.csv"
+    )
 
     logger.info("=" * 60)
 
@@ -27,25 +37,37 @@ def main():
 
     try:
 
-        # Step 1: Extract
+        # 1. Extract
+
         raw_df = extract_data(raw_file_path)
 
-        # Step 2: Validate input schema
+        # 2. Validate source
+
         validate_input(raw_df)
 
-        # Step 3: Transform
+        # 3. Transform
+
         clean_df = transform_data(raw_df)
 
-        # Step 4: Validate output data
+        # 4. Validate transformed data
+
         validate_output(clean_df)
 
-        # Step 5: Load
+        # 5. Save processed CSV
+
         output_path = load_data(
             clean_df,
             processed_file_path
         )
 
-        # Pipeline summary
+        # 6. Load into PostgreSQL
+
+        affected_rows = load_to_postgres(
+            clean_df
+        )
+
+        # 7. Pipeline summary
+
         logger.info(
             "Raw data shape: %s",
             raw_df.shape
@@ -57,8 +79,13 @@ def main():
         )
 
         logger.info(
-            "Saved location: %s",
+            "CSV saved location: %s",
             output_path
+        )
+
+        logger.info(
+            "Database records affected: %s",
+            affected_rows
         )
 
     except Exception:
@@ -69,11 +96,15 @@ def main():
 
     else:
 
-        logger.info("Pipeline completed successfully")
+        logger.info(
+            "Pipeline completed successfully"
+        )
 
     finally:
 
-        duration = time.perf_counter() - start_time
+        duration = (
+            time.perf_counter() - start_time
+        )
 
         logger.info(
             "Total execution time: %.2f seconds",
@@ -84,4 +115,5 @@ def main():
 
 
 if __name__ == "__main__":
+
     main()
