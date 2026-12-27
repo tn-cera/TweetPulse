@@ -1,4 +1,6 @@
 from airflow.sdk import DAG
+from airflow.sdk import Variable
+
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.sensors.filesystem import FileSensor
@@ -8,9 +10,10 @@ from datetime import timedelta
 from pathlib import Path
 
 
-# 1. Project configuration
+# 1. External configuration using Jinja
 
-PROJECT_DIR = "/home/tnmy/TweetPulse"
+PROJECT_DIR = "{{ var.value.tweetpulse_project_dir }}"
+
 SOURCE_FILE = f"{PROJECT_DIR}/data/raw/tweetpulse_raw.csv"
 
 
@@ -25,7 +28,13 @@ default_args = {
 
 # 3. Environment validation
 
-def validate_environment(project_dir):
+def validate_environment():
+
+    # Retrieve Variable at task runtime
+
+    project_dir = Variable.get(
+        "tweetpulse_project_dir"
+    )
 
     project = Path(project_dir)
 
@@ -33,11 +42,16 @@ def validate_environment(project_dir):
     script_path = project / "main.py"
 
     if not python_path.is_file():
-        raise FileNotFoundError("Python interpreter not found")
+        raise FileNotFoundError(
+            "Python interpreter not found"
+        )
 
     if not script_path.is_file():
-        raise FileNotFoundError("ETL script not found")
+        raise FileNotFoundError(
+            "ETL script not found"
+        )
 
+    print("Project directory:", project_dir)
     print("Environment validation successful")
 
 
@@ -88,10 +102,12 @@ with DAG(
     dag_id="tweetpulse_batch_etl",
     description="TweetPulse batch ETL pipeline",
     default_args=default_args,
+
     start_date=pendulum.datetime(
         2026, 12, 26,
         tz="Asia/Kolkata"
     ),
+
     schedule=None,
     catchup=False,
     max_active_runs=1,
@@ -115,13 +131,10 @@ with DAG(
 
     validate_env = PythonOperator(
         task_id="validate_environment",
-        python_callable=validate_environment,
-        op_kwargs={
-            "project_dir": PROJECT_DIR
-        }
+        python_callable=validate_environment
     )
 
-    # Task 3: Push metadata into XCom
+    # Task 3: Inspect source
 
     inspect_task = PythonOperator(
         task_id="inspect_source",
@@ -131,25 +144,25 @@ with DAG(
         }
     )
 
-    # Task 4: Pull metadata from XCom
+    # Task 4: Retrieve XCom metadata
 
     report_task = PythonOperator(
         task_id="report_source",
         python_callable=report_source
     )
 
-    # Task 5: Execute ETL pipeline
+    # Task 5: Execute ETL
 
     run_etl = BashOperator(
         task_id="run_script",
         bash_command=(
-            f"{PROJECT_DIR}/.venv/bin/python main.py"
+            f'"{PROJECT_DIR}/.venv/bin/python" main.py'
         ),
         cwd=PROJECT_DIR,
         do_xcom_push=False
     )
 
-    # 7. Task dependencies
+    # 7. Dependencies
 
     (
         wait_for_source
