@@ -1,20 +1,27 @@
-from airflow.sdk import DAG
-from airflow.sdk import Variable
+from airflow.sdk import DAG, Variable
 
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.sensors.filesystem import FileSensor
+
+from airflow.providers.common.sql.operators.sql import (
+    SQLExecuteQueryOperator
+)
+
+from airflow.providers.postgres.hooks.postgres import PostgresHook
 
 import pendulum
 from datetime import timedelta
 from pathlib import Path
 
 
-# 1. External configuration using Jinja
+# 1. Project configuration
 
 PROJECT_DIR = "{{ var.value.tweetpulse_project_dir }}"
 
 SOURCE_FILE = f"{PROJECT_DIR}/data/raw/tweetpulse_raw.csv"
+
+POSTGRES_CONN_ID = "tweetpulse_postgres"
 
 
 # 2. Default task configuration
@@ -29,8 +36,6 @@ default_args = {
 # 3. Environment validation
 
 def validate_environment():
-
-    # Retrieve Variable at task runtime
 
     project_dir = Variable.get(
         "tweetpulse_project_dir"
@@ -96,7 +101,82 @@ def report_source(**context):
     print("File size:", metadata["file_size"])
 
 
-# 6. DAG configuration
+# 6. Database quality validation
+
+def validate_database():
+
+    hook = PostgresHook(
+        postgres_conn_id=POSTGRES_CONN_ID
+    )
+
+    # Check total records
+
+    total_records = hook.get_first(
+        """
+        SELECT COUNT(*)
+        FROM analytics.tweets;
+        """
+    )[0]
+
+    # Check duplicate tweet IDs
+
+    duplicate_records = hook.get_first(
+        """
+        SELECT COUNT(*) - COUNT(DISTINCT tweet_id)
+        FROM analytics.tweets;
+        """
+    )[0]
+
+    # Check missing essential values
+
+    missing_records = hook.get_first(
+        """
+        SELECT COUNT(*)
+        FROM analytics.tweets
+        WHERE tweet_id IS NULL
+           OR created_at IS NULL;
+        """
+    )[0]
+
+    # Check negative metrics
+
+    invalid_records = hook.get_first(
+        """
+        SELECT COUNT(*)
+        FROM analytics.tweets
+        WHERE likes < 0
+           OR retweets < 0
+           OR replies < 0
+           OR followers_count < 0
+           OR total_engagement < 0;
+        """
+    )[0]
+
+    # Display validation results
+
+    print("Total records:", total_records)
+    print("Duplicate records:", duplicate_records)
+    print("Missing essential values:", missing_records)
+    print("Invalid records:", invalid_records)
+
+    # Apply quality rules
+
+    if total_records == 0:
+        raise ValueError("Database table is empty")
+
+    if duplicate_records > 0:
+        raise ValueError("Duplicate records detected")
+
+    if missing_records > 0:
+        raise ValueError("Missing essential values detected")
+
+    if invalid_records > 0:
+        raise ValueError("Invalid numeric values detected")
+
+    print("Database quality validation successful")
+
+
+# 7. DAG configuration
 
 with DAG(
     dag_id="tweetpulse_batch_etl",
@@ -115,7 +195,7 @@ with DAG(
 
 ) as dag:
 
-    # Task 1: Check source availability
+    # Task 1: Source availability
 
     wait_for_source = FileSensor(
         task_id="wait_for_source",
@@ -127,14 +207,14 @@ with DAG(
         retries=0
     )
 
-    # Task 2: Validate environment
+    # Task 2: Environment validation
 
     validate_env = PythonOperator(
         task_id="validate_environment",
         python_callable=validate_environment
     )
 
-    # Task 3: Inspect source
+    # Task 3: XCom producer
 
     inspect_task = PythonOperator(
         task_id="inspect_source",
@@ -144,14 +224,23 @@ with DAG(
         }
     )
 
-    # Task 4: Retrieve XCom metadata
+    # Task 4: XCom consumer
 
     report_task = PythonOperator(
         task_id="report_source",
         python_callable=report_source
     )
 
-    # Task 5: Execute ETL
+    # Task 5: PostgreSQL connectivity
+
+    check_postgres = SQLExecuteQueryOperator(
+        task_id="check_postgres",
+        conn_id=POSTGRES_CONN_ID,
+        sql="SELECT 1;",
+        do_xcom_push=False
+    )
+
+    # Task 6: Execute ETL
 
     run_etl = BashOperator(
         task_id="run_script",
@@ -162,12 +251,22 @@ with DAG(
         do_xcom_push=False
     )
 
-    # 7. Dependencies
+    # Task 7: Database quality validation
+
+    validate_db = PythonOperator(
+        task_id="validate_database",
+        python_callable=validate_database,
+        do_xcom_push=False
+    )
+
+    # 8. Dependencies
 
     (
         wait_for_source
         >> validate_env
         >> inspect_task
         >> report_task
+        >> check_postgres
         >> run_etl
+        >> validate_db
     )
