@@ -1,4 +1,4 @@
-from airflow.sdk import DAG, Variable
+from airflow.sdk import DAG, Variable, Param
 
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -82,23 +82,13 @@ def inspect_source(file_path, **context):
     print("Source metadata pushed successfully")
 
 
-# 5. XCom consumer
+# 5. Source metadata reporting
 
-def report_source(**context):
+def report_source(file_name, file_path, file_size):
 
-    ti = context["ti"]
-
-    metadata = ti.xcom_pull(
-        task_ids="inspect_source",
-        key="source_metadata"
-    )
-
-    if metadata is None:
-        raise ValueError("Source metadata not found")
-
-    print("File name:", metadata["file_name"])
-    print("File path:", metadata["file_path"])
-    print("File size:", metadata["file_size"])
+    print("File name:", file_name)
+    print("File path:", file_path)
+    print("File size:", file_size)
 
 
 # 6. Database quality validation
@@ -109,8 +99,6 @@ def validate_database():
         postgres_conn_id=POSTGRES_CONN_ID
     )
 
-    # Check total records
-
     total_records = hook.get_first(
         """
         SELECT COUNT(*)
@@ -118,16 +106,12 @@ def validate_database():
         """
     )[0]
 
-    # Check duplicate tweet IDs
-
     duplicate_records = hook.get_first(
         """
         SELECT COUNT(*) - COUNT(DISTINCT tweet_id)
         FROM analytics.tweets;
         """
     )[0]
-
-    # Check missing essential values
 
     missing_records = hook.get_first(
         """
@@ -137,8 +121,6 @@ def validate_database():
            OR created_at IS NULL;
         """
     )[0]
-
-    # Check negative metrics
 
     invalid_records = hook.get_first(
         """
@@ -152,14 +134,10 @@ def validate_database():
         """
     )[0]
 
-    # Display validation results
-
     print("Total records:", total_records)
     print("Duplicate records:", duplicate_records)
     print("Missing essential values:", missing_records)
     print("Invalid records:", invalid_records)
-
-    # Apply quality rules
 
     if total_records == 0:
         raise ValueError("Database table is empty")
@@ -191,7 +169,18 @@ with DAG(
     schedule=None,
     catchup=False,
     max_active_runs=1,
-    tags=["tweetpulse", "etl"]
+
+    tags=["tweetpulse", "etl"],
+
+    # Runtime parameters
+
+    params={
+        "force_reload": Param(
+            False,
+            type="boolean",
+            description="Force ETL even if source is unchanged"
+        )
+    }
 
 ) as dag:
 
@@ -214,7 +203,7 @@ with DAG(
         python_callable=validate_environment
     )
 
-    # Task 3: XCom producer
+    # Task 3: Inspect source
 
     inspect_task = PythonOperator(
         task_id="inspect_source",
@@ -224,11 +213,31 @@ with DAG(
         }
     )
 
-    # Task 4: XCom consumer
+    # Task 4: Retrieve XCom using Jinja
 
     report_task = PythonOperator(
         task_id="report_source",
-        python_callable=report_source
+        python_callable=report_source,
+
+        op_kwargs={
+            "file_name": (
+                "{{ ti.xcom_pull("
+                "task_ids='inspect_source', "
+                "key='source_metadata')['file_name'] }}"
+            ),
+
+            "file_path": (
+                "{{ ti.xcom_pull("
+                "task_ids='inspect_source', "
+                "key='source_metadata')['file_path'] }}"
+            ),
+
+            "file_size": (
+                "{{ ti.xcom_pull("
+                "task_ids='inspect_source', "
+                "key='source_metadata')['file_size'] }}"
+            )
+        }
     )
 
     # Task 5: PostgreSQL connectivity
@@ -240,18 +249,23 @@ with DAG(
         do_xcom_push=False
     )
 
-    # Task 6: Execute ETL
+    # Task 6: Dynamic ETL execution
 
     run_etl = BashOperator(
         task_id="run_script",
+
         bash_command=(
-            f'"{PROJECT_DIR}/.venv/bin/python" main.py'
+            f'"{PROJECT_DIR}/.venv/bin/python" main.py '
+            "{% if params.force_reload %}"
+            "--force"
+            "{% endif %}"
         ),
+
         cwd=PROJECT_DIR,
         do_xcom_push=False
     )
 
-    # Task 7: Database quality validation
+    # Task 7: Database validation
 
     validate_db = PythonOperator(
         task_id="validate_database",
